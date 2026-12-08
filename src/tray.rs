@@ -35,6 +35,8 @@ pub struct AppState {
     pub frpc_path: Option<std::path::PathBuf>,
     pub current_config: Option<String>,
     pub stun: stun::StunState,
+    /// Last user visible result of an action, shown at the top of the panel.
+    pub notice: Option<String>,
 }
 
 impl AppState {
@@ -45,11 +47,16 @@ impl AppState {
             frpc_path,
             current_config: None,
             stun: stun::StunState::default(),
+            notice: None,
         }
     }
 
     pub fn is_running(&self) -> bool {
         self.child.is_some()
+    }
+
+    pub fn set_notice(&mut self, message: impl Into<String>) {
+        self.notice = Some(message.into());
     }
 
     /// The config file in effect: the user's choice, or the default one.
@@ -198,17 +205,7 @@ fn build_stun_submenu(state: &AppState) -> Submenu {
 
     // Custom nodes are always listed, the rest of the slots go to the fastest
     // public servers.
-    let custom_count = state.stun.results.iter().filter(|r| r.custom).count();
-    let mut public_budget = STUN_LIST_LIMIT.saturating_sub(custom_count);
-    let mut shown: Vec<&ProbeResult> = Vec::new();
-    for result in &state.stun.results {
-        if result.custom {
-            shown.push(result);
-        } else if public_budget > 0 && result.is_usable() {
-            shown.push(result);
-            public_budget -= 1;
-        }
-    }
+    let shown = listed_servers(&state.stun.results, STUN_LIST_LIMIT);
     let width = shown
         .iter()
         .map(|r| server_head(r).chars().count())
@@ -260,7 +257,13 @@ fn build_stun_submenu(state: &AppState) -> Submenu {
 
     items.push(Box::new(MenuItem::with_id(
         ID_STUN_REFRESH,
-        "测速并刷新列表",
+        // The menu is re-opened after the click, so it already shows the
+        // running probe instead of the label the user just clicked.
+        if state.stun.probing {
+            "正在测速…"
+        } else {
+            "测速并刷新列表"
+        },
         !state.stun.probing,
         None,
     )));
@@ -312,8 +315,25 @@ fn build_stun_submenu(state: &AppState) -> Submenu {
         .unwrap_or_else(|_| Submenu::new("STUN 服务器", true))
 }
 
+/// The servers worth listing: every custom node plus the fastest usable public
+/// ones, capped at `limit`. Shared by the native menu and the panel.
+pub(crate) fn listed_servers(results: &[ProbeResult], limit: usize) -> Vec<&ProbeResult> {
+    let custom_count = results.iter().filter(|r| r.custom).count();
+    let mut public_budget = limit.saturating_sub(custom_count);
+    let mut shown: Vec<&ProbeResult> = Vec::new();
+    for result in results {
+        if result.custom {
+            shown.push(result);
+        } else if public_budget > 0 && result.is_usable() {
+            shown.push(result);
+            public_budget -= 1;
+        }
+    }
+    shown
+}
+
 /// `当前: stun.host:3478 · 38ms 优 · 出口 1.2.3.4`
-fn current_status_label(current: &Option<String>, results: &[ProbeResult]) -> String {
+pub(crate) fn current_status_label(current: &Option<String>, results: &[ProbeResult]) -> String {
     let Some(addr) = current.as_deref() else {
         return format!("当前: 未设置（frp 默认 {}）", stun::FRP_DEFAULT_SERVER);
     };
@@ -334,7 +354,7 @@ fn current_status_label(current: &Option<String>, results: &[ProbeResult]) -> St
 
 /// `★ host:port` for nodes the user added, indented for the others so the
 /// latency column lines up.
-fn server_head(result: &ProbeResult) -> String {
+pub(crate) fn server_head(result: &ProbeResult) -> String {
     if result.custom {
         format!("★ {}", result.addr)
     } else {
@@ -356,7 +376,7 @@ fn server_label(result: &ProbeResult, width: usize) -> String {
     label
 }
 
-fn ago_text(updated_at: Option<u64>) -> String {
+pub(crate) fn ago_text(updated_at: Option<u64>) -> String {
     let Some(updated) = updated_at else {
         return "未测速".to_string();
     };
@@ -376,7 +396,7 @@ fn ago_text(updated_at: Option<u64>) -> String {
     }
 }
 
-fn truncate(text: &str, max_chars: usize) -> String {
+pub(crate) fn truncate(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         return text.to_string();
     }

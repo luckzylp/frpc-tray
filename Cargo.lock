@@ -563,6 +563,7 @@ dependencies = [
  "tao",
  "tar",
  "tray-icon",
+ "windows-sys 0.59.0",
  "winreg 0.56.0",
  "zip",
 ]

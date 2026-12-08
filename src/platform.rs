@@ -94,11 +94,11 @@ pub fn open_path(path: &Path) -> Result<(), String> {
 
 /// Ask for one line of text with a native dialog.
 ///
-/// The app has no window of its own, so the text input is delegated to a small
-/// platform helper: PowerShell's InputBox on Windows, `osascript` on macOS and
-/// `zenity` / `kdialog` on Linux. Returns `Ok(None)` when the user cancels; an
-/// `Err` means no usable helper exists, in which case the caller falls back to
-/// editing the file by hand.
+/// On Windows the dialog is drawn by the app itself (`crate::dialog`) and shows
+/// up the moment the click is handled. Everywhere else the input is delegated to
+/// a platform helper: `osascript` on macOS, `zenity` / `kdialog` on Linux.
+/// Returns `Ok(None)` when the user cancels; an `Err` means no usable helper
+/// exists, in which case the caller falls back to editing the file by hand.
 pub fn prompt_text(title: &str, message: &str, default: &str) -> Result<Option<String>, String> {
     let title = one_line(title);
     let message = one_line(message);
@@ -128,69 +128,9 @@ fn one_line(text: &str) -> String {
     text.replace(['\r', '\n'], " ")
 }
 
-/// PowerShell script that builds the dialog form. Everything up to (but not
-/// including) `ShowDialog()`; the caller appends the ending, which lets the
-/// smoke test drive the form automatically.
-#[cfg(windows)]
-fn windows_prompt_script(title: &str, message: &str, default: &str) -> String {
-    // Single quotes are escaped by doubling them in PowerShell literals.
-    let quote = |s: &str| s.replace('\'', "''");
-    // A WinForms form instead of VisualBasic's InputBox: it can be marked
-    // TopMost, so the dialog is not lost behind other windows when the tray app
-    // itself has no foreground window.
-    format!(
-        "[Console]::OutputEncoding=[Text.Encoding]::UTF8; \
-         Add-Type -AssemblyName System.Windows.Forms; \
-         $f = New-Object System.Windows.Forms.Form; \
-         $f.Text = '{title}'; $f.TopMost = $true; $f.StartPosition = 'CenterScreen'; \
-         $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false; \
-         $f.Width = 540; $f.Height = 190; \
-         $l = New-Object System.Windows.Forms.Label; $l.Text = '{message}'; \
-         $l.Left = 16; $l.Top = 16; $l.MaximumSize = New-Object System.Drawing.Size(500, 0); \
-         $l.AutoSize = $true; [void]$f.Controls.Add($l); \
-         $b = New-Object System.Windows.Forms.TextBox; $b.Text = '{default}'; \
-         $b.Left = 16; $b.Top = 62; $b.Width = 495; $b.SelectAll(); \
-         [void]$f.Controls.Add($b); \
-         $ok = New-Object System.Windows.Forms.Button; $ok.Text = 'OK'; \
-         $ok.Left = 340; $ok.Top = 100; $ok.Width = 80; $ok.DialogResult = 'OK'; \
-         [void]$f.Controls.Add($ok); \
-         $no = New-Object System.Windows.Forms.Button; $no.Text = '取消'; \
-         $no.Left = 430; $no.Top = 100; $no.Width = 80; $no.DialogResult = 'Cancel'; \
-         [void]$f.Controls.Add($no); \
-         $f.AcceptButton = $ok; $f.CancelButton = $no; ",
-        title = quote(title),
-        message = quote(message),
-        default = quote(default)
-    )
-}
-
-/// Ending of the prompt script: print the text box on OK, nothing on cancel.
-#[cfg(windows)]
-const PROMPT_SCRIPT_END: &str = "if ($f.ShowDialog() -eq 'OK') { $b.Text } else { '' }";
-
 #[cfg(windows)]
 fn prompt_windows(title: &str, message: &str, default: &str) -> Result<Option<String>, String> {
-    use std::os::windows::process::CommandExt;
-
-    let script = format!(
-        "{}{}",
-        windows_prompt_script(title, message, default),
-        PROMPT_SCRIPT_END
-    );
-
-    let mut cmd = std::process::Command::new("powershell");
-    // -STA: WinForms needs a single threaded apartment.
-    cmd.args(["-NoProfile", "-STA", "-Command", &script]);
-    cmd.creation_flags(0x0800_0000);
-    let output = cmd
-        .output()
-        .map_err(|e| format!("无法启动 powershell: {}", e))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("输入对话框失败: {}", stderr.trim()));
-    }
-    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    Ok(if text.is_empty() { None } else { Some(text) })
+    crate::dialog::prompt(title, message, default)
 }
 
 #[cfg(target_os = "macos")]
@@ -271,33 +211,5 @@ mod tests {
             "does/not/match"
         ));
         assert!(!is_frpc_entry("a/b/frps", "does/not/match"));
-    }
-
-    /// Drives the real prompt dialog automatically (it flashes for a moment and
-    /// closes itself), verifying the script and the stdout round trip:
-    /// `cargo test -- --ignored --nocapture prompt_dialog`
-    #[cfg(windows)]
-    #[test]
-    #[ignore]
-    fn prompt_dialog_round_trip() {
-        // A single quote in the message checks the PowerShell escaping.
-        let script = format!(
-            "{} $f.Add_Shown({{ $b.Text = 'stun.auto:3478'; $f.DialogResult = 'OK'; $f.Close() }}); {}",
-            windows_prompt_script("标题 '测试'", "输入地址", "默认值"),
-            PROMPT_SCRIPT_END
-        );
-        let output = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-STA", "-Command", &script])
-            .output()
-            .expect("spawn powershell");
-        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        println!(
-            "status={} stdout={:?} stderr={:?}",
-            output.status,
-            stdout,
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-        assert!(output.status.success());
-        assert_eq!(stdout, "stun.auto:3478");
     }
 }

@@ -119,6 +119,8 @@ pub struct StunState {
     /// Non fatal problems of the last refresh (bad source, fallback used, ...).
     pub notes: Vec<String>,
     pub updated_at: Option<u64>,
+    /// Probed / total servers while a refresh runs.
+    pub progress: Option<(usize, usize)>,
 }
 
 impl StunState {
@@ -139,6 +141,7 @@ impl StunState {
         self.results = results;
         self.notes = notes;
         self.probing = false;
+        self.progress = None;
         self.updated_at = Some(now_secs());
     }
 
@@ -154,6 +157,11 @@ impl StunState {
 
 pub enum StunEvent {
     Started,
+    /// One server finished probing; lets the panel show live progress.
+    Progress {
+        done: usize,
+        total: usize,
+    },
     Done {
         results: Vec<ProbeResult>,
         notes: Vec<String>,
@@ -492,7 +500,7 @@ pub fn refresh(tx: Sender<StunEvent>) {
         let addrs = collect_servers(&mut notes);
         logger::log(&format!("STUN: 候选服务器 {} 个，开始测速", addrs.len()));
 
-        let mut results = probe_all(&addrs);
+        let mut results = probe_all(&addrs, Some(&tx));
         let custom: std::collections::HashSet<String> = load_custom_servers()
             .iter()
             .map(|a| a.to_ascii_lowercase())
@@ -549,14 +557,17 @@ fn sort_results(results: &mut [ProbeResult]) {
     });
 }
 
-/// Probe all addresses with a bounded worker pool.
-pub fn probe_all(addrs: &[String]) -> Vec<ProbeResult> {
+/// Probe all addresses with a bounded worker pool. When `tx` is given, every
+/// finished server is reported so a UI can show progress.
+pub fn probe_all(addrs: &[String], tx: Option<&Sender<StunEvent>>) -> Vec<ProbeResult> {
     if addrs.is_empty() {
         return Vec::new();
     }
     let addrs = Arc::new(addrs.to_vec());
     let next = Arc::new(AtomicUsize::new(0));
     let collected: Arc<Mutex<Vec<ProbeResult>>> = Arc::new(Mutex::new(Vec::new()));
+    let total = addrs.len();
+    let tx = tx.cloned();
 
     let workers = PROBE_WORKERS.min(addrs.len());
     let mut handles = Vec::with_capacity(workers);
@@ -564,6 +575,7 @@ pub fn probe_all(addrs: &[String]) -> Vec<ProbeResult> {
         let addrs = Arc::clone(&addrs);
         let next = Arc::clone(&next);
         let collected = Arc::clone(&collected);
+        let tx = tx.clone();
         handles.push(thread::spawn(move || {
             loop {
                 let idx = next.fetch_add(1, Ordering::Relaxed);
@@ -571,8 +583,15 @@ pub fn probe_all(addrs: &[String]) -> Vec<ProbeResult> {
                     break;
                 };
                 let result = probe(addr);
-                if let Ok(mut guard) = collected.lock() {
-                    guard.push(result);
+                let done = match collected.lock() {
+                    Ok(mut guard) => {
+                        guard.push(result);
+                        guard.len()
+                    }
+                    Err(_) => 0,
+                };
+                if let Some(tx) = &tx {
+                    let _ = tx.send(StunEvent::Progress { done, total });
                 }
             }
         }));
@@ -995,7 +1014,7 @@ mod tests {
 
     #[test]
     fn pool_handles_unreachable_server() {
-        let results = probe_all(&["127.0.0.1:9".to_string()]);
+        let results = probe_all(&["127.0.0.1:9".to_string()], None);
         assert_eq!(results.len(), 1);
         assert!(!results[0].is_usable());
         assert!(results[0].error.is_some());

@@ -96,20 +96,41 @@ Output: `target/release/frpc-tray.exe` (Windows) or `target/release/frpc-tray`
    per-user data directory (see below).
 2. Add one or more frp client configuration files to `frp/config` (for example `frpc.toml`).
    `frpc.toml` is used by default when present; otherwise the first file alphabetically.
-3. Run the app and use the tray icon:
+3. Run the app and click the tray icon to open the panel:
    - `启动 frpc` / `停止 frpc` — start or stop the client
    - `配置` — pick the active configuration file
    - `STUN 服务器` — probe public STUN servers, see their quality, and apply the chosen one
      to the active config (see below)
    - `自动启动` — toggle start-on-login
-   - `检查更新` — check for and install a newer frp release
-   - `重新下载 frpc` — delete and re-fetch the binary
-   - `退出` — stop `frpc` and exit
+   - `更多工具` — expand `检查更新`, `重新下载 frpc`, the STUN file editors and `退出`
 
 On Linux the tray icon appears in the notification area / panel; on macOS it appears in the
 menu bar. macOS builds downloaded from GitHub are unsigned: if Gatekeeper blocks the `.app`,
 right-click it and choose **Open**, or run
 `xattr -d com.apple.quarantine frpc-tray.app`.
+
+### The tray panel (Windows)
+
+On Windows the menu is drawn by the app itself instead of being a native popup menu. A native
+menu is dismissed by the shell on every click and cannot change while it is on screen, which made
+the STUN flow awkward: refreshing closed the menu and the ranking only appeared the next time it
+was opened. The panel in `src/panel.rs` is a small topmost window painted with GDI, so it
+
+- stays open after a click, so several servers can be applied in a row,
+- updates live — the STUN list and a `正在测速 12/256…` counter change while the probe runs,
+- repaints only the rows that changed (a probe touches just the progress line) and moves the
+  window only when the content really changes size, so nothing shakes while results stream in,
+- shows the result of the last action right under the header (`frpc 已启动`, `没有可用的配置文件`),
+- closes on `Esc`, on a click outside, or when another window is activated,
+- follows the Windows light/dark app theme and scales with the monitor DPI.
+
+Items that need a window of their own (`添加…`, `编辑…`, `打开 STUN 目录`) close the panel first;
+the two `添加…` dialogs bring it back afterwards. On Linux and macOS the native menu is still
+used; on Windows it can be brought back with `FRPC_TRAY_NATIVE_MENU=1`, where clicking a choice
+inside a submenu re-opens the rebuilt menu instead.
+
+Two development flags help while tweaking the panel: `FRPC_TRAY_PANEL_PREVIEW=1` opens it next to
+the tray icon at startup and keeps it open, and `FRPC_TRAY_PANEL_DARK=1` forces the dark palette.
 
 ### STUN servers
 
@@ -118,21 +139,23 @@ frp uses a STUN server to learn its public address before attempting NAT hole pu
 `frpc.ini`). Public STUN servers vary a lot in reachability and latency from a given network,
 so the `STUN 服务器` submenu lets you measure and choose one:
 
-| Menu item | What it does |
+| Panel / menu entry | What it does |
 | --- | --- |
 | `当前: <addr> · 38ms 优 · 出口 1.2.3.4` | Value of the active config plus its measured quality and the public IP the server sees |
 | `候选 N 个 · 可用 M 个 · 刚刚测速` | Size of the probed list and how old the result is |
 | Server list | Fastest servers, `host:port  <latency>  <grade>`. Clicking one writes it into the active config and restarts `frpc` if it is running. `★` marks your own nodes; they are always shown, even when slow or unreachable |
-| `测速并刷新列表` | Re-download every source and probe all candidates again |
+| `测速并刷新列表` | Re-download every source and probe all candidates again. The panel stays open and shows `正在测速 12/256…`; the list reorders itself when the probe finishes |
 | `添加自定义节点…` | Native input dialog: type a `host:port` (a bare host name gets `:3478`). The node is appended to `servers.txt` and probed immediately |
 | `添加自定义源…` | Native input dialog for a list URL, a local list file or a single address; appended to `sources.txt` and followed by a full refresh |
 | `编辑节点列表…` / `编辑自定义源…` | Open `servers.txt` / `sources.txt` in the default editor (fallback when no dialog helper is available) |
 | `打开 STUN 目录` | Open `frp/stun` (source files, node list and result cache) |
 | `恢复默认（注释 STUN 项）` | Comment the entry out so frp falls back to its built-in default |
 
-The two `添加…` entries use a small native dialog: a TopMost WinForms form driven by PowerShell on
-Windows, `osascript` on macOS and `zenity` (or `kdialog`) on Linux. If none of those is usable,
-the app logs it and you can still edit the files directly.
+The two `添加…` entries open a small input dialog. On Windows it is drawn by the app itself
+(`src/dialog.rs`, label + edit + two buttons, Enter confirms, Esc cancels), so it shows up the
+moment the item is clicked; macOS uses `osascript` and Linux `zenity` (or `kdialog`). If no helper
+is usable the app logs it and you can still edit the files directly. The panel hides for the
+dialog and re-opens with the updated list once it closes.
 
 Quality is measured with up to three RFC 5389 binding requests per server (the first packet of
 a cold path is allowed to time out, later timeouts are reported as packet loss):
